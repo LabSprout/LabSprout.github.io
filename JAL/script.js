@@ -1,16 +1,34 @@
-//import maplibregl from 'maplibre-gl';
-
 const map = new maplibregl.Map({
   container: 'map',
   style: 'style.json',
-  center: [139.7671, 35.6812],
-  zoom: 4
+  center: [138.0000, 36.5000],
+  zoom: 4.5
 });
 
 let selectedNodes = [];
-let selectedAirport = [];
 let airportData = [];
 let hoveredPopup = null;
+let savedItinerary = []; // 保存された行程データ
+
+const dayOfWeekNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+// 起動時設定
+document.addEventListener("DOMContentLoaded", () => {
+  // デフォルト日付を本日に設定
+  const today = new Date().toISOString().split('T')[0];
+  const dateInput = document.getElementById("date-input");
+  if (dateInput) {
+    dateInput.value = today;
+    dateInput.addEventListener("change", () => {
+      if (selectedNodes.length > 0) {
+        // 日付変更時に線とハイライト、情報パネルを更新
+        drawConnections();
+        updateConnectedAirportStates();
+        showInfoPanel(selectedNodes);
+      }
+    });
+  }
+});
 
 map.on('load', async () => {
   airportData = await loadAirportCSV("airports2.csv");
@@ -34,124 +52,63 @@ map.on('load', async () => {
     }
   });
 
+  // 空港ピン表示
   map.addLayer({
     id: 'airport-points',
     type: 'circle',
     source: 'airports',
     paint: {
-      'circle-radius': 5,
+      'circle-radius': 7,
       'circle-color': [
         'case',
         ["boolean", ["feature-state", "connected"], false],
-        'red',
-        'black'
-      ]
+        '#e60012', // 当日便がある目的地は赤
+        '#333333'  // それ以外は黒
+      ],
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#ffffff'
     }
   });
 
+  // 選択イベント
   map.on('click', 'airport-points', async (e) => {
     const feature = e.features[0];
     const clickedAirport = airportData.find(d => d.id === feature.properties.id);
-  
-    // 同じ空港を再度クリックしたらリセット
-    if (
-      selectedNodes.length === 1 && selectedNodes[0].id === clickedAirport.id ||
-      selectedNodes.length === 2 && selectedNodes[1].id === clickedAirport.id
-    ) {
+
+    // リセット条件
+    if (selectedNodes.length === 1 && selectedNodes[0].id === clickedAirport.id) {
       selectedNodes = [];
+      clearConnections();
       showInfoPanel([]);
-      updateStarMarkers();
       return;
     }
-  
-    // 最大2つまで選択、3つ目はリセットして1つ目にする
+
     if (selectedNodes.length >= 2) {
       selectedNodes = [clickedAirport];
     } else {
       selectedNodes.push(clickedAirport);
     }
-  
+
     if (selectedNodes.length === 1) {
       await fetchConnectionsFromAPI(clickedAirport);
       drawConnections();
       updateConnectedAirportStates();
     }
-  
-    // 情報パネルを更新
+
     showInfoPanel(selectedNodes);
-  
-    // マーカーの色やアイコンを更新（例：選択時はオレンジ星印に）
-    updateStarMarkers();
   });
 
-
-  function updateConnectedAirportStates() {
-    airportData.forEach(ap => {
-      map.setFeatureState({ source: 'airports', id: ap.id }, { connected: false });
-    });
-
-    const from = selectedNodes[0];
-    from.connections.forEach(destId => {
-      //console.log(`Connecting ${from.id} to ${destId}`);
-      map.setFeatureState({ source: 'airports', id: destId }, { connected: true });
-    });
-  }
-
-  function updateStarMarkers() {
-    const features = selectedNodes.map(airport => ({
-      type: 'Feature',
-      id: airport.id,
-      geometry: {
-        type: 'Point',
-        coordinates: [parseFloat(airport.x), parseFloat(airport.y)]
-      },
-      properties: {
-        name: airport.name
-      }
-    }));
-
-    const starData = {
-      type: 'FeatureCollection',
-      features
-    };
-
-    if (map.getSource('selected-stars')) {
-      map.getSource('selected-stars').setData(starData);
-    } else {
-      map.addSource('selected-stars', {
-        type: 'geojson',
-        data: starData
-      });
-
-      map.loadImage('star.png', (error, image) => {
-        if (error) throw error;
-        if (!map.hasImage('airport-star')) {
-          map.addImage('airport-star', image);
-        }
-
-        map.addLayer({
-          id: 'star-layer',
-          type: 'symbol',
-          source: 'selected-stars',
-          layout: {
-            'icon-image': 'airport-star',
-            'icon-size': 0.09,
-            'icon-allow-overlap': true
-          }
-        });
-      });
-    }
-  }
-
+  // ホバーポップアップ
   map.on('mouseenter', 'airport-points', (e) => {
     map.getCanvas().style.cursor = 'pointer';
     const coordinates = e.features[0].geometry.coordinates.slice();
     const name = e.features[0].properties.name;
+    const id = e.features[0].properties.id;
 
     if (hoveredPopup) hoveredPopup.remove();
     hoveredPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false })
       .setLngLat(coordinates)
-      .setHTML(`<strong>${name}</strong>`)
+      .setHTML(`<strong>${name} (${id})</strong>`)
       .addTo(map);
   });
 
@@ -161,145 +118,116 @@ map.on('load', async () => {
   });
 });
 
-dayOfWeek = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+// CSVロード関数
+async function loadAirportCSV(path) {
+  try {
+    const res = await fetch(path);
+    const text = await res.text();
+    const lines = text.trim().split("\n").slice(1);
 
-function showInfoPanel(selected) {
-  const panel = document.getElementById('info-panel');
-  if (!panel) return;
+    return lines.map(line => {
+      const parts = line.split(",").map(s => s.trim());
+      const name2 = parts[1] || parts[0];
+      const IATA = parts[2];
+      const lat = parts[4];
+      const long = parts[5];
+      return {
+        id: IATA,
+        name: name2,
+        x: long,
+        y: lat,
+        connections: []
+      };
+    }).filter(a => a.id && !isNaN(parseFloat(a.x)) && !isNaN(parseFloat(a.y)));
+  } catch (err) {
+    console.error("CSV読み込みエラー:", err);
+    return [];
+  }
+}
 
-  const origin = selected[0];
-  let html = "<table>";
-  dispDateString = document.getElementById("date-input").value;
-  dispDate = new Date(dispDateString);
+// API接続
+async function fetchConnectionsFromAPI(node) {
+  const token = "xr9gtdr4zu06mchaxd8qrrw56a44p5enj0ycc0pmu7h5qyhbyx7o6phuhbkk2jji";
+  const url = `https://api.odpt.org/api/v4/odpt:FlightSchedule?odpt:operator=odpt.Operator:JAL&odpt:originAirport=odpt.Airport:${node.id}&acl:consumerKey=${token}`;
 
-  if (selected.length === 1) {
-    html += "<thead><tr>";
-    html += `<th colspan="2">出発地</th>`;
-    html += "<th>→</th><th colspan='2'>目的地</th></tr></thead>";
-    html += "<tbody>";
+  try {
+    const res = await fetch(url);
+    const json = await res.json();
+    node.flightSchedules = json;
+  } catch (err) {
+    console.error("API取得失敗:", err);
+    node.flightSchedules = [];
+  }
+}
 
-    scheduleList = [];
+/**
+ * カレンダー条件（曜日・特定日など）が選択された日付（dispDate）に適合しているか厳密判定
+ */
+function isScheduleValidForDate(schedule, dispDate) {
+  const calVal = schedule["odpt:calendar"] || "";
+  const calClean = calVal.replace("odpt.Calendar:", "").trim();
+  const dayIdx = dispDate.getDay(); // 0: Sun, 1: Mon, ..., 6: Sat
+  const dayName = dayOfWeekNames[dayIdx];
+  const dateStr = dispDate.toISOString().split("T")[0];
 
-    origin.flightSchedules?.forEach(schedule => {
-      const dayWeek = schedule["odpt:calendar"]?.replace("odpt.Calendar:", "");   
-      // dayWeekは曜日を表す（ex Monday, Tuesday, ...）, dispDateの曜日と一致するかチェック
-      if(dayWeek == dayOfWeek[dispDate.getDay()]) {
+  let matchesCalendar = false;
 
-        (schedule["odpt:flightScheduleObject"] || []).forEach(obj => {
-          const flightNumbers = obj["odpt:flightNumber"]?.join(", ") || "";
-          const originTime = obj["odpt:originTime"];
-          const destTime = obj["odpt:destinationTime"];
-          const from = obj["odpt:isValidFrom"]?.split("T")[0];
-          const to = obj["odpt:isValidTo"]?.split("T")[0];
-          const destId = schedule["odpt:destinationAirport"]?.replace("odpt.Airport:", "");
-          const destAp = airportData.find(a => a.id === destId).name;
-          
-          // dispDateがfromとtoの月に含まれているかチェック
-          const fromDate = new Date(from);
-          const toDate = new Date(to);
-          if (dispDate >= fromDate && dispDate <= toDate) {
-            scheduleList.push({
-              flightNumbers,
-              originTime,
-              destTime,
-              from,
-              to,
-              dayWeek,
-              destId,
-              destAp
-            });
-          }
-        });
-      }
-    });
-
-    if (scheduleList.length === 0) {
-        html += `</tbody></table><p>この空港のフライト情報はありません。</p>`;
-    } else {
-        // ソートする
-        scheduleList.sort((a, b) => {
-          const dateA = new Date(`${dispDateString}T${a.originTime}`);
-          const dateB = new Date(`${dispDateString}T${b.originTime}`);
-          return dateA - dateB;
-        });
-
-        scheduleList.forEach(schedule => {
-            html += `<tr><td>${origin.name} (${origin.id})</td><td>${schedule.originTime}</td><td>${schedule.flightNumbers}</td>
-            <td>${schedule.destTime}</td><td>${schedule.destAp} (${schedule.destId})</tr>`;
-        });
-        html += "</tbody></table>";
-    }
-  } else if (selected.length === 2) {
-    const destination = selected[1];
-
-    html += "<thead><tr>";
-    html += `<th>${origin.name} (${origin.id})</th>`;
-    html += "<th>→</th>";
-    html += `<th>${destination.name} (${destination.id})</th>`;
-    html += "</tr></thead>";
-
-
-    // origin から destination への便だけを抽出
-    const flights = origin.flightSchedules?.filter(sch =>
-      sch["odpt:destinationAirport"]?.endsWith(destination.id)
-    ) || [];
-
-    if (flights.length === 0) {
-      html += `</table><p>このルートのフライト情報はありません。</p>`;
-    } else {
-      html += "<tbody>";
-      flights.forEach(schedule => {
-        const dayWeek = schedule["odpt:calendar"]?.replace("odpt.Calendar:", "");   
-        // dayWeekは曜日を表す（ex Monday, Tuesday, ...）, dispDateの曜日と一致するかチェック
-        if(dayWeek == dayOfWeek[dispDate.getDay()]) {
-          (schedule["odpt:flightScheduleObject"] || []).forEach(obj => {
-            const flightNumbers = obj["odpt:flightNumber"]?.join(", ") || "";
-            const originTime = obj["odpt:originTime"];
-            const destTime = obj["odpt:destinationTime"];
-            const from = obj["odpt:isValidFrom"]?.split("T")[0];
-            const to = obj["odpt:isValidTo"]?.split("T")[0];
-            
-            // dispDateがfromとtoの月に含まれているかチェック
-            const fromDate = new Date(from);
-            const toDate = new Date(to);
-            if (dispDate => fromDate || dispDate <= toDate) {
-                //html += `<tr><td>${flightNumbers}</td><td>${originTime} → ${destTime}</td>
-                //    <td>運行期間: ${from} ～ ${to}, ${dayWeek}</td></tr>`;
-                html += `<tr><td>${originTime}</td><td>${flightNumbers}</td>
-                <td>${destTime}</td></tr>`;
-            }
-          });
-        }
-      });
-      html += "</tbody></table>";
-    }
+  // 1. 完全な曜日名・カレンダー区分チェック
+  if (calClean === dayName || calClean === "Everyday" || calClean === "AllDay") {
+    matchesCalendar = true;
+  } else if (calClean === "Weekday" && dayIdx >= 1 && dayIdx <= 5) {
+    matchesCalendar = true;
+  } else if ((calClean === "Weekend" || calClean === "SaturdayAndSunday") && (dayIdx === 0 || dayIdx === 6)) {
+    matchesCalendar = true;
+  } else if (calClean === dateStr) {
+    // 特定日付指定の場合
+    matchesCalendar = true;
   }
 
-  panel.innerHTML = html;
+  return matchesCalendar;
 }
 
-async function loadAirportCSV(path) {
-  const res = await fetch(path);
-  const text = await res.text();
-  const lines = text.trim().split("\n").slice(1);
+// 選択された日付に「実際に運航のある目的地IDのリスト」を取得する関数
+function getActiveDestinationsForDate(node) {
+  if (!node || !node.flightSchedules) return new Set();
 
-  return lines.map(line => {
-    const [name, name2, IATA, ICAO, lat, long] = line.split(",");
-    return {
-      id: IATA,
-      name: name2,
-      x: long,
-      y: lat,
-      connections: []
-    };
+  const dispDateString = document.getElementById("date-input").value;
+  const dispDate = new Date(dispDateString);
+  const destinations = new Set();
+
+  node.flightSchedules.forEach(schedule => {
+    if (isScheduleValidForDate(schedule, dispDate)) {
+      const destId = schedule["odpt:destinationAirport"]?.replace("odpt.Airport:", "");
+
+      (schedule["odpt:flightScheduleObject"] || []).forEach(obj => {
+        const fromStr = obj["odpt:isValidFrom"]?.split("T")[0];
+        const toStr = obj["odpt:isValidTo"]?.split("T")[0];
+
+        let isValid = true;
+        if (fromStr && toStr) {
+          const fromDate = new Date(fromStr);
+          const toDate = new Date(toStr);
+          if (dispDate < fromDate || dispDate > toDate) isValid = false;
+        }
+
+        if (isValid && destId) {
+          destinations.add(destId);
+        }
+      });
+    }
   });
+
+  return destinations;
 }
 
+// 接続線描画（指定日付に便がある路線のみ）
 function drawConnections() {
   if (selectedNodes.length < 1) return;
 
   const from = selectedNodes[0];
-  const features = (from.connections || []).map(destId => {
+  const activeDestinations = getActiveDestinationsForDate(from);
+
+  const features = Array.from(activeDestinations).map(destId => {
     const to = airportData.find(d => d.id === destId);
     if (!to) return null;
     return {
@@ -314,55 +242,189 @@ function drawConnections() {
     };
   }).filter(Boolean);
 
-  if (map.getSource('connections')) {
-    map.getSource('connections').setData({
-      type: 'FeatureCollection',
-      features
-    });
-  } else {
-    map.addSource('connections', {
-      type: 'geojson',
-      data: {
-        type: 'FeatureCollection',
-        features
-      }
-    });
+  const geojson = { type: 'FeatureCollection', features };
 
+  if (map.getSource('connections')) {
+    map.getSource('connections').setData(geojson);
+  } else {
+    map.addSource('connections', { type: 'geojson', data: geojson });
     map.addLayer({
       id: 'connection-lines',
       type: 'line',
       source: 'connections',
       paint: {
-        'line-color': 'red',
-        'line-width': 2
+        'line-color': '#e60012',
+        'line-width': 2,
+        'line-opacity': 0.8
       }
     });
   }
 }
 
-async function fetchConnectionsFromAPI(node) {
-  const token = "xr9gtdr4zu06mchaxd8qrrw56a44p5enj0ycc0pmu7h5qyhbyx7o6phuhbkk2jji";
-  const url = `https://api.odpt.org/api/v4/odpt:FlightSchedule?odpt:operator=odpt.Operator:JAL&odpt:originAirport=odpt.Airport:${node.id}&acl:consumerKey=${token}`;
+function clearConnections() {
+  if (map.getSource('connections')) {
+    map.getSource('connections').setData({ type: 'FeatureCollection', features: [] });
+  }
+  airportData.forEach(ap => {
+    map.setFeatureState({ source: 'airports', id: ap.id }, { connected: false });
+  });
+}
 
-  try {
-    const res = await fetch(url);
-    const json = await res.json();
+function updateConnectedAirportStates() {
+  airportData.forEach(ap => {
+    map.setFeatureState({ source: 'airports', id: ap.id }, { connected: false });
+  });
 
-    const destinations = new Set();
-    const flights = [];
+  const from = selectedNodes[0];
+  if (from) {
+    const activeDestinations = getActiveDestinationsForDate(from);
+    activeDestinations.forEach(destId => {
+      map.setFeatureState({ source: 'airports', id: destId }, { connected: true });
+    });
+  }
+}
 
-    json.forEach(entry => {
-      const dest = entry["odpt:destinationAirport"]?.replace("odpt.Airport:", "");
-      if (dest) {
-        destinations.add(dest);
-        flights.push({ dest });
-      }
+// 情報パネル表示 ＆ 保存機能
+function showInfoPanel(selected) {
+  const panel = document.getElementById('info-panel');
+  if (!panel) return;
+
+  if (selected.length === 0) {
+    panel.innerHTML = `<p>地図上の空港ピンをクリックすると発便を表示します。</p>`;
+    return;
+  }
+
+  const dispDateString = document.getElementById("date-input").value;
+  const dispDate = new Date(dispDateString);
+
+  const origin = selected[0];
+  let scheduleList = [];
+
+  // スケジュール抽出処理
+  origin.flightSchedules?.forEach(schedule => {
+    if (isScheduleValidForDate(schedule, dispDate)) {
+      const destId = schedule["odpt:destinationAirport"]?.replace("odpt.Airport:", "");
+      const destApObj = airportData.find(a => a.id === destId);
+      const destName = destApObj ? destApObj.name : destId;
+
+      (schedule["odpt:flightScheduleObject"] || []).forEach(obj => {
+        const flightNumbers = obj["odpt:flightNumber"]?.join(", ") || "";
+        const originTime = obj["odpt:originTime"];
+        const destTime = obj["odpt:destinationTime"];
+        const fromStr = obj["odpt:isValidFrom"]?.split("T")[0];
+        const toStr = obj["odpt:isValidTo"]?.split("T")[0];
+
+        // 運航期間内か判定
+        let isValid = true;
+        if (fromStr && toStr) {
+          const fromDate = new Date(fromStr);
+          const toDate = new Date(toStr);
+          if (dispDate < fromDate || dispDate > toDate) isValid = false;
+        }
+
+        if (isValid) {
+          scheduleList.push({
+            flightNumbers,
+            originTime,
+            destTime,
+            originId: origin.id,
+            originName: origin.name,
+            destId,
+            destName
+          });
+        }
+      });
+    }
+  });
+
+  // 2空港選択時は目的地でフィルタリング
+  if (selected.length === 2) {
+    const dest = selected[1];
+    scheduleList = scheduleList.filter(s => s.destId === dest.id);
+  }
+
+  // 時間順ソート
+  scheduleList.sort((a, b) => a.originTime.localeCompare(b.originTime));
+
+  // HTML生成
+  let html = "";
+  if (selected.length === 1) {
+    html += `<h4>🛫 ${origin.name} (${origin.id}) 発便一覧</h4>`;
+  } else {
+    html += `<h4>🛫 ${selected[0].name} 🛬 ${selected[1].name} 時刻表</h4>`;
+  }
+
+  if (scheduleList.length === 0) {
+    html += `<p>該当日に利用可能な便はありません。</p>`;
+  } else {
+    html += `<table>
+      <thead>
+        <tr>
+          <th>便名</th>
+          <th>発</th>
+          <th>着</th>
+          <th>行先</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>`;
+
+    scheduleList.forEach((item, idx) => {
+      html += `<tr>
+        <td>${item.flightNumbers}</td>
+        <td>${item.originTime}</td>
+        <td>${item.destTime}</td>
+        <td>${item.destName}</td>
+        <td><button class="add-btn" onclick="saveFlight(${idx})">+ 保存</button></td>
+      </tr>`;
     });
 
-    node.connections = [...destinations];
-    node.flights = flights;
-    node.flightSchedules = json;
-  } catch (err) {
-    console.error("API取得失敗:", err);
+    html += `</tbody></table>`;
   }
+
+  // 一時データを保持
+  window.currentScheduleList = scheduleList;
+  panel.innerHTML = html;
+}
+
+// 行程への追加と削除
+window.saveFlight = function(index) {
+  const flight = window.currentScheduleList[index];
+  if (!flight) return;
+
+  const dispDateString = document.getElementById("date-input").value;
+  savedItinerary.push({
+    ...flight,
+    date: dispDateString
+  });
+
+  updateItineraryUI();
+};
+
+window.removeFlight = function(index) {
+  savedItinerary.splice(index, 1);
+  updateItineraryUI();
+};
+
+function updateItineraryUI() {
+  const listEl = document.getElementById("itinerary-list");
+  if (!listEl) return;
+
+  if (savedItinerary.length === 0) {
+    listEl.innerHTML = `<p style="color:#888; text-align:center;">保存された便はありません</p>`;
+    return;
+  }
+
+  let html = "";
+  savedItinerary.forEach((item, idx) => {
+    html += `<div class="itinerary-item">
+      <div>
+        <strong>[${item.date}] ${item.flightNumbers}</strong><br>
+        ${item.originName}(${item.originTime}) ➔ ${item.destName}(${item.destTime})
+      </div>
+      <button class="del-btn" onclick="removeFlight(${idx})">削除</button>
+    </div>`;
+  });
+
+  listEl.innerHTML = html;
 }
