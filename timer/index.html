@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ja" translate="no">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; worker-src blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>時計・タイマー・ストップウォッチ</title>
+<style>
+/* 色・寸法は「デジタル庁デザインシステム」（https://design.digital.go.jp/dads/）を参考に、このページ用に加工したもの。
+   デジタル庁が作成・公認したページではありません。 */
+:root {
+  --bg: #fff; --text: #333; --line: #949494; --control: #666; --on: #fff; --alarm: #ec0000;
+  --font: "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "BIZ UDPGothic", "Yu Gothic", sans-serif;
+}
+/* キーカラー：key=基本 hover/active=操作中 soft/soft2=白いボタンの操作中 pale=背景 */
+[data-color=blue]   { --key: #0017c1; --hover: #00118f; --active: #000060; --soft: #c5d7fb; --soft2: #9db7f9; --pale: #e8f1fe; }
+[data-color=green]  { --key: #197a4b; --hover: #0c472a; --active: #032213; --soft: #9bd4b5; --soft2: #71c598; --pale: #e6f5ec; }
+[data-color=purple] { --key: #5109ad; --hover: #41048e; --active: #21004b; --soft: #ddc2ff; --soft2: #cda6ff; --pale: #f1eafa; }
+[data-color=orange] { --key: #ac3e00; --hover: #8b3200; --active: #541e00; --soft: #ffc199; --soft2: #ffa66d; --pale: #ffeee2; }
+[data-color=gray]   { --key: #333; --hover: #1a1a1a; --active: #000; --soft: #ccc; --soft2: #b3b3b3; --pale: #f2f2f2; }
+[data-color=black]  { --key: #9db7f9; --hover: #c5d7fb; --active: #e8f1fe; --soft: #00118f; --soft2: #0017c1; --pale: #000060;
+  --bg: #000; --text: #fff; --digits: #fff; --line: #767676; --control: #b3b3b3; --on: #000; --alarm: #ff7171; color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; margin: 0; font: 16px/1.5 var(--font); letter-spacing: .02em; color: var(--text); background: var(--bg); }
+select, button { font: inherit; letter-spacing: inherit; }
+:focus { outline: none; }
+.keys :focus { outline: 4px solid #000; outline-offset: 2px; box-shadow: 0 0 0 2px #ffd43d; } /* Tabキーで操作しているときだけ */
+
+/* 上部の設定 */
+header, .show { display: flex; flex-wrap: wrap; align-items: center; }
+header { gap: 4px 32px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.show { gap: 0 16px; }
+.show label { display: flex; align-items: center; gap: 7px; padding: 8px 0; line-height: 1.3; }
+.pick { display: flex; gap: 16px; }
+.pick label { display: flex; align-items: center; gap: 8px; }
+.pick span { position: relative; }
+.pick span::after { content: ""; position: absolute; top: 13px; right: 15px; width: 8px; height: 8px; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
+select { appearance: none; height: 40px; padding: 0 36px 0 12px; border: 1px solid var(--control); border-radius: 8px; color: inherit; background: var(--bg); }
+select:focus { border-color: var(--key); }
+[type=checkbox] { appearance: none; position: relative; flex: none; width: 18px; height: 18px; margin: 0; border: 2px solid var(--control); border-radius: 2px; background: var(--bg); forced-color-adjust: none; }
+[type=checkbox]:checked { border-color: var(--key); background: var(--key); }
+[type=checkbox]:checked::after { content: ""; position: absolute; inset: -2px; background: var(--on); clip-path: polygon(40% 80%, 90% 30%, 80% 20%, 40% 60%, 20% 40%, 10% 50%); }
+
+/* 設定欄の開閉ボタン。右上に重ねて置き、場所は取らない */
+#bar { position: relative; z-index: 2; align-self: flex-end; width: 40px; height: 40px; margin: 2px 0 -42px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--control); cursor: pointer; }
+#bar::after { content: ""; position: absolute; top: 17px; left: 15px; width: 10px; height: 10px; border: solid; border-width: 2px 0 0 2px; transform: rotate(45deg); }
+#bar[aria-expanded=false]::after { top: 11px; transform: rotate(225deg); }
+
+/* 配置（枠と枠の間に1pxの罫線） */
+main { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; gap: 1px; overflow: auto; }
+section { flex: 1 1 100%; min-width: 0; min-height: 180px; container-type: size; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 16px 16px; background: var(--bg); box-shadow: 0 0 0 1px var(--line); cursor: grab; user-select: none; -webkit-user-select: none; }
+.row { flex-wrap: nowrap; }
+.row section { flex-basis: 0; }
+.mix section { flex-basis: 40%; }
+.mix section:nth-child(1 of :not([hidden])) { flex-basis: 100%; }
+
+/* 見出し（指ではここをつかんで入れ替え。マウスなら枠のどこでもよい） */
+.handle { display: flex; align-items: center; gap: 8px; align-self: stretch; margin: 0 -8px auto; padding: 8px; border: 0; border-radius: 8px; background: none; color: inherit; font-size: clamp(16px, min(5cqh, 4cqi), 24px); font-weight: bold; text-align: left; cursor: inherit; touch-action: none; }
+.handle::before { content: ""; flex: none; width: 12px; height: 18px; background: radial-gradient(circle, var(--control) 1.6px, transparent 2px) 0 0 / 6px 6px; }
+@container (max-width: 145px) { /* スマホで横に3つ並べたとき、開閉ボタンと重ならないように */
+  .handle { padding-right: 36px; font-size: 14px; }
+  .handle::before { display: none; }
+}
+main:has(.drag) { overflow: hidden; }
+.drag { position: relative; z-index: 1; opacity: .85; cursor: grabbing; }
+.over { background: var(--pale); }
+
+/* 数字。--d は枠に収まる最大の文字サイズで、日付とボタンもこれに合わせて大きくなる */
+.digits, .foot { --d: min(18.7cqi, (100cqh - 76px) * .62, (100cqh - 112px) * .83); }
+.digits { height: 1.2em; font: var(--d)/1.2 var(--font); font-variant-numeric: tabular-nums; letter-spacing: 0; white-space: nowrap; color: var(--digits, var(--key)); }
+.digits small { font-size: .5em; }
+.digits input { width: 2.1ch; height: 1.2em; margin: 0 -.05ch; padding: 0 0 .09em; border: 0; border-radius: min(8px, .12em); background: none; cursor: text; color: inherit; font: inherit; font-variant-numeric: inherit; text-align: center; user-select: text; -webkit-user-select: text; }
+.digits input:focus { background: var(--pale); }
+.digits input:read-only { pointer-events: none; background: none; }
+.done .digits { color: var(--alarm); animation: blink 1s steps(2, jump-none) infinite; }
+@keyframes blink { to { opacity: .25; } }
+
+.foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; min-height: 48px; margin: max(8px, var(--d) * .06) 0 auto; font-size: max(16px, var(--d) * .25); line-height: 1.3; text-align: center; }
+.foot button { min-width: min(6em, (100cqi - 8px) / 2); min-height: max(48px, 3em); padding: 0; white-space: nowrap; border: 1px solid var(--key); border-radius: .5em; background: var(--bg); color: var(--key); font-size: max(16px, var(--d) * .11); font-weight: bold; line-height: 1; text-underline-offset: 3px; cursor: pointer; touch-action: manipulation; }
+.foot button:first-child { background: var(--key); color: var(--on); }
+@media (hover: hover) {
+  select:hover { border-color: var(--text); }
+  .digits input:hover, #bar:hover { background: var(--pale); }
+  .foot button:hover { text-decoration: underline; background: var(--soft); border-color: var(--hover); color: var(--hover); }
+  .foot button:first-child:hover { background: var(--hover); color: var(--on); }
+}
+.foot button:active { text-decoration: underline; background: var(--soft2); border-color: var(--active); color: var(--active); }
+.foot button:first-child:active { background: var(--active); color: var(--on); }
+</style>
+</head>
+<body>
+<header>
+  <div class="show" role="group" aria-label="表示する機能">
+    <label><input type="checkbox" value="clock">時計</label>
+    <label><input type="checkbox" value="timer">タイマー</label>
+    <label><input type="checkbox" value="watch">ストップウォッチ</label>
+  </div>
+  <div class="pick">
+    <label>配置
+      <span><select id="layout">
+        <option value="mix">上1・下2</option>
+        <option value="col">縦</option>
+        <option value="row">横</option>
+      </select></span>
+    </label>
+    <label>配色
+      <span><select id="color">
+        <option value="blue">青</option>
+        <option value="green">緑</option>
+        <option value="purple">紫</option>
+        <option value="orange">オレンジ</option>
+        <option value="gray">グレー</option>
+        <option value="black">黒背景</option>
+      </select></span>
+    </label>
+  </div>
+</header>
+<button id="bar"></button>
+
+<main id="main">
+  <section id="clock">
+    <button class="handle" title="ドラッグして入れ替え">時計</button>
+    <div class="digits" id="clock-time"></div>
+    <div class="foot" id="clock-date"></div>
+  </section>
+  <section id="timer">
+    <button class="handle" title="ドラッグして入れ替え">タイマー</button>
+    <div class="digits"><input aria-label="時間" inputmode="numeric" maxlength="2" autocomplete="off">:<input aria-label="分" inputmode="numeric" maxlength="2" autocomplete="off">:<input aria-label="秒" inputmode="numeric" maxlength="2" autocomplete="off"></div>
+    <div class="foot"><button id="timer-go"></button><button id="timer-clear">クリア</button></div>
+  </section>
+  <section id="watch">
+    <button class="handle" title="ドラッグして入れ替え">ストップウォッチ</button>
+    <div class="digits"><span id="watch-time"></span><small id="watch-frac"></small></div>
+    <div class="foot"><button id="watch-go"></button><button id="watch-clear">クリア</button></div>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'timer-page';
+const load = (storage, init) => { try { return { ...init, ...JSON.parse(storage().getItem(KEY)) }; } catch { return init; } };
+
+// 画面の設定（次回も使う）と、計測中の状態（再読み込みしても続ける。タブごと）
+const view = load(() => localStorage, {
+  order: ['clock', 'timer', 'watch'], hidden: [], set: 180,
+  layout: innerWidth < 600 ? 'col' : 'mix',
+  color: 'blue', bar: true,
+});
+const run = load(() => sessionStorage, { end: 0, left: view.set * 1000, done: false, start: 0, total: 0 });
+const save = () => {
+  try { localStorage.setItem(KEY, JSON.stringify(view)); sessionStorage.setItem(KEY, JSON.stringify(run)); } catch {}
+};
+
+const put = (el, text, prop = 'textContent') => { if (el[prop] !== text) el[prop] = text; };
+const split = sec => [sec / 3600, sec / 60 % 60, sec % 60].map(n => String(Math.floor(n)).padStart(2, '0'));
+
+/* ---- 表示・配置 ---- */
+const boxes = [...document.querySelectorAll('header [type=checkbox]')];
+
+function arrange() {
+  $('main').className = $('layout').value = view.layout;
+  document.documentElement.dataset.color = $('color').value = view.color;
+  if (view.order.some((id, i) => $('main').children[i].id !== id)) $('main').append(...view.order.map($));
+  document.querySelector('header').hidden = !view.bar;
+  $('bar').ariaExpanded = view.bar;
+  $('bar').ariaLabel = $('bar').title = view.bar ? '設定を隠す' : '設定を表示';
+  for (const b of boxes) $(b.value).hidden = !(b.checked = !view.hidden.includes(b.value));
+  save();
+}
+function swap(a, b) {
+  view.order = view.order.map(id => id === a ? b : id === b ? a : id);
+  arrange();
+}
+for (const id of ['layout', 'color']) $(id).onchange = e => { view[id] = e.target.value; arrange(); };
+$('bar').onclick = () => { view.bar = !view.bar; arrange(); };
+for (const b of boxes) b.onchange = () => { view.hidden = boxes.filter(b => !b.checked).map(b => b.value); arrange(); };
+
+for (const me of document.querySelectorAll('section')) {
+  const handle = me.querySelector('.handle');
+  let drag = null;
+  const target = e => { // ポインタにいちばん近い枠（境目や外側で離しても決まる）
+    const away = r => Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom));
+    return drag.spots.reduce((a, b) => away(b.rect) < away(a.rect) ? b : a).el;
+  };
+  const stop = () => {
+    for (const { el } of drag?.spots ?? []) el.classList.remove('drag', 'over');
+    me.style.translate = '';
+    drag = null;
+  };
+  me.onpointerdown = e => {
+    if (e.button || e.target.closest('input, .foot button')) return;
+    if (e.pointerType !== 'mouse' && !e.target.closest('.handle')) return;
+    stop();
+    const spots = [...document.querySelectorAll('section:not([hidden])')].map(el => ({ el, rect: el.getBoundingClientRect() }));
+    drag = { x: e.clientX, y: e.clientY, spots, moved: false };
+    me.setPointerCapture(e.pointerId);
+  };
+  me.onpointermove = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    me.classList.add('drag');
+    me.style.translate = `${dx}px ${dy}px`;
+    const to = target(e);
+    for (const { el } of drag.spots) el.classList.toggle('over', el === to && el !== me);
+  };
+  me.onpointerup = e => {
+    const to = drag?.moved ? target(e) : me;
+    stop();
+    if (to !== me) swap(me.id, to.id);
+  };
+  me.onlostpointercapture = stop; // 途中で中断されたときも元に戻す
+  handle.onkeydown = e => { // 矢印キーでも入れ替えられる
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const shown = view.order.filter(id => !view.hidden.includes(id));
+    const to = shown[shown.indexOf(me.id) + step];
+    if (to) { swap(me.id, to); handle.focus(); }
+  };
+}
+
+// 太いフォーカス枠はキーボード操作のときだけ出す
+addEventListener('keydown', e => { if (e.key === 'Tab') document.documentElement.classList.add('keys'); }, true);
+addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
+
+/* ---- タイマー ---- */
+const fields = [...document.querySelectorAll('#timer input')];
+const showTimer = ms => split(Math.ceil(ms / 1000)).forEach((t, i) => put(fields[i], t, 'value'));
+
+function resetTimer() {
+  alarm?.stop();
+  Object.assign(run, { end: 0, left: view.set * 1000, done: false });
+}
+$('timer-go').onclick = () => {
+  if (run.done) resetTimer();
+  else if (run.end) Object.assign(run, { end: 0, left: Math.max(1, run.end - Date.now()) });
+  else if (run.left) run.end = Date.now() + run.left;
+  else return fields[1].focus(); // 0秒のままなら入力をうながす
+  update();
+};
+$('timer-clear').onclick = () => { resetTimer(); update(); };
+
+for (const f of fields) {
+  f.onfocus = f.onclick = () => f.select();
+  f.oninput = () => { // 90秒のような入力は、確定時に1分30秒へ直る
+    const [h, m, s] = fields.map(f => Number(f.value.normalize('NFKC').replace(/\D/g, '')));
+    view.set = Math.min(h * 3600 + m * 60 + s, 359999);
+    run.left = view.set * 1000;
+    save();
+  };
+  f.onchange = () => showTimer(run.left);
+  f.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { f.blur(); $('timer-go').click(); } };
+}
+
+/* ---- アラーム音 ---- */
+let audio, alarm;
+// 音は、ページ内を一度クリックするまで鳴らせない決まりなので、クリック時に準備しておく
+document.addEventListener('click', () => { if (run.end) { audio ??= new AudioContext(); audio.resume(); } });
+
+function ring() { // ピピピッ を30秒
+  audio ??= new AudioContext();
+  audio.resume();
+  const t = audio.currentTime, gain = new GainNode(audio, { gain: 0 });
+  for (let i = 0; i < 30; i++) for (let j = 0; j < 3; j++) {
+    gain.gain.setValueAtTime(.15, t + i + j * .15);
+    gain.gain.setValueAtTime(0, t + i + j * .15 + .08);
+  }
+  alarm = new OscillatorNode(audio, { type: 'square', frequency: 1760 });
+  alarm.connect(gain).connect(audio.destination);
+  alarm.start(t);
+  alarm.stop(t + 30);
+}
+
+/* ---- ストップウォッチ ---- */
+$('watch-go').onclick = () => {
+  const now = Date.now();
+  if (run.start) Object.assign(run, { total: run.total + now - run.start, start: 0 });
+  else run.start = now;
+  update();
+};
+$('watch-clear').onclick = () => { Object.assign(run, { start: 0, total: 0 }); update(); };
+
+/* ---- 計測中は画面を消灯させない ---- */
+let lock;
+async function keepAwake() {
+  const busy = () => (run.end || run.start) && document.visibilityState === 'visible';
+  try {
+    if (busy() && (!lock || lock.released)) lock = await navigator.wakeLock.request('screen');
+    if (!busy()) await lock?.release();
+  } catch {}
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+/* ---- 描画 ---- */
+function update() { // 操作で状態が変わったとき
+  $('timer').classList.toggle('done', run.done);
+  $('timer-go').textContent = run.end || run.done ? 'ストップ' : 'スタート';
+  $('watch-go').textContent = run.start ? 'ストップ' : 'スタート';
+  for (const f of fields) f.readOnly = !!run.end || run.done;
+  if (!run.end) showTimer(run.left);
+  save();
+  keepAwake();
+  tick();
+}
+function tick() { // 毎フレーム
+  const now = Date.now();
+  if (run.end && now >= run.end) {
+    Object.assign(run, { end: 0, left: 0, done: true });
+    view.hidden = view.hidden.filter(id => id !== 'timer'); // 隠していても、鳴ったら止められるように出す
+    arrange();
+    ring();
+    return update();
+  }
+  if (run.end) showTimer(run.end - now);
+
+  const jst = new Date(now + 9 * 3600e3); // 日本時間
+  put($('clock-time'), jst.toISOString().slice(11, 19));
+  put($('clock-date'), `${jst.getUTCFullYear()}/${jst.getUTCMonth() + 1}/${jst.getUTCDate()}（${'日月火水木金土'[jst.getUTCDay()]}）`);
+
+  const ms = Math.max(0, run.total + (run.start ? now - run.start : 0));
+  put($('watch-time'), split(ms / 1000).join(':'));
+  put($('watch-frac'), '.' + String(Math.floor(ms / 10) % 100).padStart(2, '0'));
+
+  put(document, run.done ? '時間です' : run.end ? fields.map(f => f.value).join(':') : '時計・タイマー・ストップウォッチ', 'title');
+}
+
+arrange();
+update();
+(function frame() { tick(); requestAnimationFrame(frame); })();
+// 別のタブを見ている間は上の描画が止まるため、Workerから動かして時間どおりに鳴らす
+new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 200)']))).onmessage = tick;
+</script>
+</body>
+</html>
